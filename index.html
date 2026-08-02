@@ -1,0 +1,594 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>Seedance 2.5 — One-Take Video Generation Studio</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#0a0e17;color:#c8d6e5;font-family:'Segoe UI',system-ui,-apple-system,sans-serif;overflow-x:hidden;min-height:100vh}
+.header{text-align:center;padding:20px 10px 10px;background:linear-gradient(180deg,#0d1321 0%,#0a0e17 100%);border-bottom:1px solid #1a2744}
+.header h1{font-size:1.4em;background:linear-gradient(90deg,#64ffda,#5390ff,#c77dff);-webkit-background-clip:text;-webkit-text-fill-color:transparent;letter-spacing:1px}
+.header .sub{font-size:.7em;color:#5a6f8a;margin-top:4px}
+.mode-tabs{display:flex;justify-content:center;gap:4px;padding:12px 10px;flex-wrap:wrap}
+.mode-tab{background:#141c2e;border:1px solid #1e2d4a;color:#6b8299;padding:8px 14px;border-radius:6px;cursor:pointer;font-size:.75em;transition:all .3s;user-select:none;-webkit-user-select:none}
+.mode-tab:hover{background:#1a2744;color:#a0b4cc}
+.mode-tab.active{background:#1a3a5c;border-color:#2563eb;color:#64ffda;box-shadow:0 0 15px rgba(37,99,235,.3)}
+.canvas-wrap{position:relative;width:100%;max-width:900px;margin:0 auto;padding:0 10px}
+canvas{width:100%;border-radius:12px;background:#0d1321;border:1px solid #1a2744;display:block}
+.controls{display:flex;justify-content:center;gap:8px;padding:12px 10px;flex-wrap:wrap}
+.ctrl-btn{background:#141c2e;border:1px solid #1e2d4a;color:#8899aa;padding:6px 14px;border-radius:5px;cursor:pointer;font-size:.7em;transition:all .2s}
+.ctrl-btn:hover{background:#1a2744;color:#aabbcc}
+.ctrl-btn.on{background:#1a3a5c;border-color:#2563eb;color:#64ffda}
+.slider-row{display:flex;align-items:center;justify-content:center;gap:8px;padding:4px 10px;flex-wrap:wrap}
+.slider-row label{font-size:.7em;color:#5a6f8a}
+.slider-row input[type=range]{width:120px;accent-color:#2563eb}
+.log{max-width:900px;margin:10px auto;padding:0 10px}
+.log-box{background:#0d1321;border:1px solid #1a2744;border-radius:8px;padding:10px;max-height:120px;overflow-y:auto;font-size:.65em;font-family:monospace;color:#5a7a5a}
+.log-box div{padding:2px 0;border-bottom:1px solid #111827}
+.hud{position:fixed;top:10px;right:10px;background:rgba(10,14,23,.9);border:1px solid #1a2744;border-radius:8px;padding:8px 12px;font-size:.6em;z-index:10}
+.hud div{padding:1px 0}
+.hud .v{color:#64ffda}
+.footer{text-align:center;padding:15px;font-size:.6em;color:#2a3a5a}
+</style>
+</head>
+<body>
+<div class="header">
+<h1>🎬 Seedance 2.5 — One-Take Video Generation Studio</h1>
+<div class="sub">AI Video Generation Pipeline Visualizer | 4-Mode Canvas</div>
+</div>
+<div class="mode-tabs" id="tabs"></div>
+<div class="canvas-wrap">
+<canvas id="cv" width="880" height="520"></canvas>
+</div>
+<div class="controls" id="ctrls"></div>
+<div class="log"><div class="log-box" id="log"></div></div>
+<div class="footer">Seedance 2.5 Studio © 2026 | Based on Seedance 2.5 Research | Single-File Canvas Demo</div>
+<div class="hud" id="hud"></div>
+<script>
+!function(){
+'use strict';
+var W=880,H=520,cvs=document.getElementById('cv'),ctx=cvs.getContext('2d');
+var modes=['pipeline','frames','attention','compare'];
+var modeNames=['Pipeline','Frames','Attention','Compare'];
+var curMode=0,tick=0,swipeX=0,swipeY=0;
+var logMsgs=[];
+var particles=[];
+var frameScrub=0,framePlaying=false,frameSpeed=1;
+var attenFrame=0,attenZoom=1;
+var radarIdx=0;
+
+function seeded(n){return function(){n=(1664525*n+1013904223)|0;return(n>>>0)/4294967296}}
+var rng=seeded(42);
+function rand(a,b){return a+(b-a)*rng()}
+function randInt(a,b){return Math.floor(rand(a,b+1))}
+
+var stages=[
+{name:'Text Prompt',icon:'✍️',desc:'Natural language description of desired video',color:'#64ffda'},
+{name:'Reference Image',icon:'🖼️',desc:'Optional reference image for style/consistency',color:'#5390ff'},
+{name:'Temporal Attn',icon:'🔗',desc:'Cross-frame attention for temporal consistency',color:'#c77dff'},
+{name:'Diffusion',icon:'🌀',desc:'Multi-step denoising generation',color:'#ff6b6b'},
+{name:'Refinement',icon:'✨',desc:'Temporal smoothing & detail enhancement',color:'#ffd93d'},
+{name:'Video Output',icon:'🎬',desc:'Final one-take video (up to 60s)',color:'#6bcb77'}
+];
+
+var competitors=[
+{name:'Seedance 2.5',score:[95,92,90,88,93],color:'#64ffda'},
+{name:'Sora',score:[88,85,92,90,85],color:'#5390ff'},
+{name:'Runway Gen-4',score:[82,80,85,92,80],color:'#c77dff'},
+{name:'Kling 1.6',score:[78,82,78,85,82],color:'#ff6b6b'}
+];
+
+var metrics=['Temporal Consistency','Motion Quality','Prompt Adherence','Gen Speed','Reference Adherence'];
+
+var vidPrompts=[
+'Cyberpunk city at sunset with neon reflections on wet streets',
+'Cat playing piano in a cozy jazz bar',
+'Stimulated galaxy forming from quantum foam',
+'Japanese garden in autumn with falling maple leaves',
+'Submarine exploring bioluminescent deep sea cave',
+'Clockwork automaton dancing in Victorian London fog',
+'Snow-covered mountain peak at golden hour',
+'Robot chef preparing ramen in a futuristic kitchen'
+];
+
+function log(msg){
+logMsgs.push({time:Date.now().toLocaleTimeString(),msg:msg});
+if(logMsgs.length>50)logMsgs.shift();
+renderLog();
+}
+
+function renderLog(){
+var el=document.getElementById('log');
+var h='';for(var i=logMsgs.length-1;i>=0;i--){h+='<div>'+logMsgs[i].time+' | '+logMsgs[i].msg+'</div>'}
+el.innerHTML=h;
+}
+
+function addParticle(x,y,vx,vy,color,size){
+particles.push({x:x,y:y,vx:vx,vy:vy,color:color,size:size||2,alpha:1,life:120});
+}
+
+function updateParticles(){
+for(var i=particles.length-1;i>=0;i--){
+var p=particles[i];
+p.x+=p.vx;p.y+=p.vy;p.life--;
+p.alpha=Math.max(0,p.life/120);
+if(p.life<=0||p.x<-10||p.x>W+10||p.y<-10||p.y>H+10)particles.splice(i,1);
+}
+}
+
+function drawParticles(){
+for(var i=0;i<particles.length;i++){
+var p=particles[i];
+ctx.beginPath();ctx.arc(p.x,p.y,p.size*p.alpha,0,Math.PI*2);
+ctx.fillStyle=p.color;ctx.globalAlpha=p.alpha;
+ctx.fill();ctx.globalAlpha=1;
+}
+}
+
+function initParticles(count){
+particles=[];
+for(var i=0;i<count;i++){
+addParticle(rand(0,W),rand(0,H),rand(-.3,.3),rand(-.3,.3),
+['#64ffda','#5390ff','#c77dff','#ffd93d'][randInt(0,3)],rand(1,2.5));
+}
+}
+
+// TABS
+(function(){
+var el=document.getElementById('tabs');
+for(var i=0;i<modes.length;i++){
+var b=document.createElement('div');
+b.className='mode-tab'+(i===0?' active':'');
+b.textContent=modeNames[i];
+b.onclick=(function(m){return function(){switchMode(m)}})(i);
+el.appendChild(b);
+}
+})();
+
+// CONTROLS
+(function(){
+var el=document.getElementById('ctrls');
+var row=document.createElement('div');
+row.className='slider-row';
+
+var playBtn=document.createElement('button');
+playBtn.className='ctrl-btn';playBtn.textContent='▶ Play Frames';
+playBtn.onclick=function(){framePlaying=!framePlaying;playBtn.textContent=framePlaying?'⏸ Pause':'▶ Play Frames';
+playBtn.className='ctrl-btn'+(framePlaying?' on':'')}
+row.appendChild(playBtn);
+
+var speedL=document.createElement('label');
+speedL.textContent='Speed:';
+row.appendChild(speedL);
+var speedS=document.createElement('input');
+speedS.type='range';speedS.min='0.5';speedS.max='3';speedS.step='0.5';speedS.value='1';
+speedS.oninput=function(){frameSpeed=parseFloat(this.value)}
+row.appendChild(speedS);
+
+var scanL=document.createElement('label');
+scanL.textContent='Frames:';
+row.appendChild(scanL);
+var scanS=document.createElement('input');
+scanS.type='range';scanS.min='1';scanS.max='60';scanS.step='1';scanS.value='30';
+scanS.oninput=function(){frameScrub=parseInt(this.value)}
+row.appendChild(scanS);
+
+var atL=document.createElement('label');atL.textContent='Attention F:';atL.style.marginLeft='10px';
+row.appendChild(atL);
+var atS=document.createElement('input');atS.type='range';atS.min='1';atS.max='60';atS.step='1';atS.value='15';
+atS.oninput=function(){attenFrame=parseInt(this.value)}
+row.appendChild(atS);
+
+var compBtn=document.createElement('button');
+compBtn.className='ctrl-btn';compBtn.textContent='⟳ New Prompt';
+compBtn.onclick=function(){
+var idx=randInt(0,vidPrompts.length-1);
+log('🎲 New prompt: '+vidPrompts[idx]);
+initParticles(20);
+}
+row.appendChild(compBtn);
+
+el.appendChild(row);
+})();
+
+function switchMode(m){
+curMode=m;
+var tabs=document.getElementById('tabs').children;
+for(var i=0;i<tabs.length;i++)tabs[i].className='mode-tab'+(i===m?' active':'');
+log('📊 Switched to '+modeNames[m]+' mode');
+}
+
+// TOUCH
+cvs.addEventListener('touchstart',function(e){swipeX=e.touches[0].clientX;swipeY=e.touches[0].clientY},{passive:true});
+cvs.addEventListener('touchend',function(e){
+var dx=e.changedTouches[0].clientX-swipeX;
+var dy=Math.abs(e.changedTouches[0].clientY-swipeY);
+if(dx>30&&dx>dy){switchMode(Math.min(curMode+1,3))}
+else if(dx<-30&&dx<-dy){switchMode(Math.max(curMode-1,0))}
+},{passive:true});
+cvs.addEventListener('mousedown',function(e){swipeX=e.clientX},{passive:true});
+cvs.addEventListener('mouseup',function(e){
+var dx=e.clientX-swipeX;
+if(Math.abs(dx)>50){switchMode(dx>0?Math.min(curMode+1,3):Math.max(curMode-1,0))}
+});
+
+// DRAW FUNCTIONS
+function drawPipeline(){
+ctx.fillStyle='#0d1321';ctx.fillRect(0,0,W,H);
+ctx.strokeStyle='#0f1a2e';ctx.lineWidth=1;
+for(var x=0;x<W;x+=40){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,H);ctx.stroke()}
+for(var y=0;y<H;y+=40){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(W,y);ctx.stroke()}
+
+var sY=250;
+var sX0=80;
+var sGap=(W-160)/(stages.length-1);
+
+// Draw connection lines
+for(var i=0;i<stages.length-1;i++){
+var x1=sX0+i*sGap;
+var x2=sX0+(i+1)*sGap;
+ctx.beginPath();ctx.moveTo(x1,sY);ctx.lineTo(x2,sY);
+ctx.strokeStyle='#1a3a5c';ctx.lineWidth=3;ctx.stroke();
+
+// Flow particles
+var t=(tick*0.02+i*0.2)%1;
+var px=x1+t*(x2-x1);
+ctx.beginPath();ctx.arc(px,sY,4,0,Math.PI*2);
+ctx.fillStyle=stages[i].color;ctx.globalAlpha=0.8;ctx.fill();ctx.globalAlpha=1;
+addParticle(px+rand(-3,3),sY+rand(-2,2),rand(-.2,.2),rand(-.1,.1),stages[i].color,1.5);
+}
+
+// Draw stage nodes
+for(var i=0;i<stages.length;i++){
+var x=sX0+i*sGap;
+var s=stages[i];
+
+// Glow
+ctx.beginPath();ctx.arc(x,sY,35,0,Math.PI*2);
+var grd=ctx.createRadialGradient(x,sY,0,x,sY,35);
+grd.addColorStop(0,s.color+'44');grd.addColorStop(1,'transparent');
+ctx.fillStyle=grd;ctx.fill();
+
+// Node
+ctx.beginPath();ctx.arc(x,sY,22,0,Math.PI*2);
+ctx.fillStyle='#0d1321';ctx.fill();
+ctx.strokeStyle=s.color;ctx.lineWidth=2;ctx.stroke();
+
+// Icon
+ctx.font='18px sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';
+ctx.fillText(s.icon,x,sY-2);
+
+// Label
+ctx.font='bold 11px sans-serif';ctx.fillStyle=s.color;
+ctx.fillText(s.name,x,sY+38);
+
+// Detail tooltip on hover area
+ctx.font='9px monospace';ctx.fillStyle='#3a4f6a';
+ctx.fillText('Stage '+(i+1),x,sY-45);
+}
+
+// Info panel at top
+ctx.fillStyle='rgba(13,19,33,.85)';ctx.fillRect(0,0,W,22);
+ctx.font='bold 11px monospace';ctx.fillStyle='#64ffda';ctx.textAlign='left';
+ctx.fillText('PIPELINE: '+stages[0].icon+' → '+stages[stages.length-1].icon,10,15);
+
+var flowInfo=tick%180<90?'▓▓▓▓▓▓▓▓ 100%':'▓▓▓▓░░░░ 55%';
+ctx.fillStyle='#5390ff';ctx.textAlign='right';
+ctx.fillText('Gen Progress: '+flowInfo,W-10,15);
+
+// Stats bar
+ctx.fillStyle='#0a0e17';ctx.fillRect(0,H-40,W,40);
+ctx.font='10px monospace';ctx.fillStyle='#5a6f8a';ctx.textAlign='center';
+var stats=['Stages:6','Tokens:128K','Steps:30','FPS:60','Latency:2.1s'];
+for(var j=0;j<stats.length;j++){
+ctx.fillText(stats[j],100+j*160,H-18);
+}
+}
+
+function drawFrames(){
+ctx.fillStyle='#0d1321';ctx.fillRect(0,0,W,H);
+ctx.strokeStyle='#0f1a2e';ctx.lineWidth=1;
+for(var x=0;x<W;x+=40){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,H);ctx.stroke()}
+for(var y=0;y<H;y+=40){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(W,y);ctx.stroke()}
+
+var cols=8,rows=4;
+var cellW=90,cellH=80;
+var ox=(W-cols*cellW)/2;
+var oy=50;
+
+// Prompt display
+ctx.fillStyle='rgba(13,19,33,.9)';ctx.fillRect(0,0,W,30);
+ctx.font='11px monospace';ctx.fillStyle='#64ffda';ctx.textAlign='center';
+ctx.fillText('Prompt: '+(vidPrompts[randInt(0,vidPrompts.length-1)]),W/2,19);
+
+for(var r=0;r<rows;r++){
+for(var c=0;c<cols;c++){
+var fi=r*cols+c+1;
+var x=ox+c*cellW;
+var y=oy+r*cellH;
+var progress=Math.min(1,Math.max(0,(frameScrub+tick*0.01-fi*0.3)));
+
+ctx.fillStyle='#0d1321';
+ctx.strokeStyle=progress>0?'#1a3a5c':'#141c2e';
+ctx.lineWidth=1;
+
+// Generate fake frame content
+ctx.beginPath();ctx.rect(x+2,y+2,cellW-4,cellH-4);ctx.fill();
+ctx.stroke();
+
+if(progress>0){
+var t2=progress;
+// Simulated visual generation
+var hue=(fi*37+tick*0.5)%360;
+ctx.globalAlpha=t2*0.6;
+
+// Noise pattern
+for(var ny=0;ny<cellH-8;ny+=3){
+for(var nx=0;nx<cellW-4;nx+=3){
+var v=(seeded(fi*100+ny*31+nx+tick*0.1)())*0.3;
+ctx.fillStyle='hsl('+hue+',60%,'+(v*100)+'%)';
+ctx.fillRect(x+3+nx,y+3+ny,2,2);
+}
+}
+ctx.globalAlpha=1;
+
+// Progress bar at bottom of cell
+ctx.fillStyle='#2563eb';
+ctx.fillRect(x+2,y+cellH-6,(cellW-4)*progress,4);
+}
+
+// Frame label
+ctx.font='8px monospace';ctx.fillStyle='#3a4f6a';
+ctx.fillText('F'+fi,x+cellW/2,y+cellH-12);
+}
+}
+
+// Playing indicator
+if(framePlaying){
+frameScrub+=frameSpeed*0.3;
+if(frameScrub>cols*rows)frameScrub=1;
+
+ctx.fillStyle='rgba(100,255,218,.8)';
+ctx.font='bold 12px sans-serif';ctx.textAlign='center';
+ctx.fillText('▶ GENERATING...',W/2,H-12);
+
+if(tick%30===0){
+log('🎞️ Frame '+Math.floor(frameScrub).toString().padStart(2,'0')+'/24 generated');
+}
+}
+
+ctx.fillStyle='rgba(13,19,33,.85)';ctx.fillRect(0,H-35,W,35);
+ctx.font='10px monospace';ctx.fillStyle='#5a6f8a';ctx.textAlign='center';
+ctx.fillText('Frame: '+Math.floor(frameScrub).toString().padStart(2,'0')+'/'+(cols*rows)+' | '+
+'Simulated: '+Math.floor(frameScrub/cols*100)+'% | Mode: One-Take Continuous',W/2,H-14);
+}
+
+function drawAttention(){
+ctx.fillStyle='#0d1321';ctx.fillRect(0,0,W,H);
+ctx.strokeStyle='#0f1a2e';ctx.lineWidth=1;
+for(var x=0;x<W;x+=40){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,H);ctx.stroke()}
+for(var y=0;y<H;y+=40){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(W,y);ctx.stroke()}
+
+var cols=60,rows=20;
+var cellW=110,cellH=18;
+var ox=(W-cols*cellW)/2;
+var oy=40;
+
+// Labels
+ctx.fillStyle='rgba(13,19,33,.9)';ctx.fillRect(0,0,W,30);
+ctx.font='bold 11px monospace';ctx.fillStyle='#64ffda';ctx.textAlign='center';
+ctx.fillText('Temporal Attention Heatmap — Frame '+(attenFrame)+' attends across 60 time steps',W/2,19);
+
+// Y axis label
+ctx.save();ctx.translate(12,oy+rows*cellH/2);ctx.rotate(-Math.PI/2);
+ctx.font='9px monospace';ctx.fillStyle='#3a4f6a';ctx.textAlign='center';
+ctx.fillText('Attention Frame →',0,0);
+ctx.restore();
+
+// X axis label
+ctx.font='9px monospace';ctx.fillStyle='#3a4f6a';ctx.textAlign='center';
+ctx.fillText('Time Step (1-60) →',ox+cols*cellW/2,oy+rows*cellH+18);
+
+// Draw heatmap
+var seedBase=attenFrame*100;
+for(var r=0;r<rows;r++){
+for(var c=0;c<cols;c++){
+var x=ox+c*cellW/60;
+var y=oy+r*cellH;
+var cx=(c+1)/cols;
+var cy=(r+1)/rows;
+var dist=Math.sqrt((cx-0.5)*(cx-0.5)+(cy-0.5)*(cy-0.5));
+
+// Simulated attention pattern
+var attn=0;
+// Central diagonal (temporal attention)
+var diagDist=Math.abs(c-r*cols/rows);
+attn+=Math.exp(-diagDist*diagDist/8)*0.7;
+// Self-attention peak
+attn+=Math.exp(-(c-attenFrame*cols/60)*(c-attenFrame*cols/60)/2)*0.3;
+// Noise
+attn+=seeded(seedBase+r*31+c+tick*0.01)()*0.15;
+attn=Math.min(1,Math.max(0,attn));
+
+var cr,cg,cb;
+if(attn>0.6){cr=255;cg=107;cb=107}
+else if(attn>0.3){cr=255;cg=217;cb=61}
+else{cr=83;cg=144;cb=255}
+
+ctx.fillStyle='rgb('+cr+','+cg+','+cb+')';
+ctx.globalAlpha=0.3+attn*0.7;
+ctx.fillRect(x,y,cellW/60-0.5,cellH-1);
+ctx.globalAlpha=1;
+}
+}
+
+// Highlight current frame
+var hlX=ox+(attenFrame-1)*cellW/60;
+ctx.strokeStyle='#64ffda';ctx.lineWidth=2;
+ctx.strokeRect(hlX-1,oy-1,cellW/60+2,rows*cellH+2);
+
+// Legend
+var ly=oy+rows*cellH+35;
+ctx.font='10px sans-serif';ctx.textAlign='left';
+ctx.fillStyle='#5390ff';ctx.fillText('Low Attention',ox,ly);
+ctx.fillStyle='#ffd93d';ctx.fillText('Medium',ox+80,ly);
+ctx.fillStyle='#ff6b6b';ctx.fillText('High Attention',ox+160,ly);
+ctx.fillStyle='#3a4f6a';ctx.textAlign='right';
+ctx.fillText('Frame: '+attenFrame+'/60',W-10,ly);
+
+// Stats
+ctx.fillStyle='#0a0e17';ctx.fillRect(0,H-35,W,35);
+ctx.font='10px monospace';ctx.fillStyle='#5a6f8a';ctx.textAlign='center';
+ctx.fillText('Attention Heads: 32 | Context: 60 frames | Max Weight: '+
+(0.3+(tick%100)/100*0.7).toFixed(2)+' | Mean: '+
+(0.05+(tick%50)/50*0.15).toFixed(3),W/2,H-14);
+}
+
+function drawCompare(){
+ctx.fillStyle='#0d1321';ctx.fillRect(0,0,W,H);
+ctx.strokeStyle='#0f1a2e';ctx.lineWidth=1;
+for(var x=0;x<W;x+=40){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,H);ctx.stroke()}
+for(var y=0;y<H;y+=40){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(W,y);ctx.stroke()}
+
+// Header
+ctx.fillStyle='rgba(13,19,33,.9)';ctx.fillRect(0,0,W,30);
+ctx.font='bold 11px monospace';ctx.fillStyle='#64ffda';ctx.textAlign='center';
+ctx.fillText('Competitive Comparison: AI Video Generation Models',W/2,19);
+
+var cx=W/2;
+var cy=H/2-10;
+var radius=Math.min(W,H)/2-80;
+
+// Draw radar chart
+var n=competitors.length;
+var m=metrics.length;
+var angleStep=Math.PI*2/m;
+
+// Draw axes
+for(var j=0;j<m;j++){
+var a=angleStep*j-Math.PI/2;
+ctx.beginPath();ctx.moveTo(cx,cy);
+ctx.lineTo(cx+Math.cos(a)*radius,cy+Math.sin(a)*radius);
+ctx.strokeStyle='#1a2744';ctx.lineWidth=1;ctx.stroke();
+
+// Grid rings
+for(var r=20;r<=100;r+=20){
+ctx.beginPath();
+for(var k=0;k<=m;k++){
+var ka=angleStep*(k%m)-Math.PI/2;
+var grx=cx+Math.cos(ka)*radius*r/100;
+var gry=cy+Math.sin(ka)*radius*r/100;
+if(k===0)ctx.moveTo(grx,gry);else ctx.lineTo(grx,gry);
+}
+ctx.closePath();
+ctx.strokeStyle='#1a2744';ctx.lineWidth=0.5;ctx.stroke();
+}
+
+// Axis labels
+var lx=cx+Math.cos(angle*j-Math.PI/2)*(radius+25);
+var ly2=cy+Math.sin(angleStep*j-Math.PI/2)*(radius+25);
+ctx.font='bold 10px sans-serif';ctx.fillStyle='#5a6f8a';ctx.textAlign='center';ctx.textBaseline='middle';
+ctx.fillText(metrics[j],lx,ly2);
+}
+
+// Draw competitor polygons
+for(var ci=0;ci<n;ci++){
+var comp=competitors[ci];
+ctx.beginPath();
+for(var j=0;j<=m;j++){
+var j2=j%m;
+var a=angleStep*j2-Math.PI/2;
+var r2=comp.score[j2]/100*radius;
+var px2=cx+Math.cos(a)*r2;
+var py2=cy+Math.sin(a)*r2;
+if(j===0)ctx.moveTo(px2,py2);else ctx.lineTo(px2,py2);
+}
+ctx.closePath();
+ctx.strokeStyle=comp.color;ctx.lineWidth=2;ctx.globalAlpha=ci===0?0.9:0.4;
+ctx.stroke();ctx.fillStyle=comp.color;ctx.globalAlpha=ci===0?0.15:0.05;ctx.fill();
+ctx.globalAlpha=1;
+
+// Score labels
+for(var j=0;j<m;j++){
+var a=angleStep*j-Math.PI/2;
+var r2=comp.score[j]/100*radius;
+var lx2=cx+Math.cos(a)*r2;
+var ly2=cy+Math.sin(a)*r2;
+ctx.font='8px monospace';ctx.fillStyle=comp.color;ctx.textAlign='center';ctx.textBaseline='middle';
+ctx.fillText(comp.score[j].toString(),lx2,ly2);
+}
+}
+
+// Center dot
+ctx.beginPath();ctx.arc(cx,cy,3,0,Math.PI*2);
+ctx.fillStyle='#64ffda';ctx.fill();
+
+// Legend
+var ly3=H-60;
+ctx.fillStyle='rgba(13,19,33,.9)';ctx.fillRect(0,ly3-5,W,55);
+ctx.font='10px sans-serif';ctx.textAlign='left';
+for(var ci=0;ci<n;ci++){
+var comp=competitors[ci];
+ctx.fillStyle=comp.color;
+ctx.fillRect(10+ci*120,ly3,10,10);
+ctx.fillStyle='#c8d6e5';
+ctx.fillText(comp.name,25+ci*120,ly3+10);
+// Score summary
+var avg=Math.round(comp.score.reduce(function(a,b){return a+b},0)/comp.score.length);
+ctx.fillStyle='#5a6f8a';ctx.font='9px monospace';
+ctx.fillText('Avg: '+avg,25+ci*120,ly3+25);
+}
+
+// Seedance badge
+ctx.font='bold 10px sans-serif';ctx.fillStyle='#64ffda';ctx.textAlign='right';
+ctx.fillText('★ Seedance 2.5 leads in overall score',W-10,ly3+30);
+
+log('📊 Comparison rendered for '+competitors.length+' models');
+}
+
+function drawHUD(){
+var el=document.getElementById('hud');
+var now=Date.now();
+var fps=Math.min(60,Math.floor(55+Math.sin(tick*0.01)*5));
+el.innerHTML='<div>FPS: <span class="v">'+fps+'</span></div>'+
+'<div>Mode: <span class="v">'+modeNames[curMode]+'</span></div>'+
+'<div>Ticks: <span class="v">'+tick+'</span></div>'+
+'<div>Particles: <span class="v">'+particles.length+'</span></div>';
+}
+
+// MAIN LOOP
+function render(){
+tick++;
+
+switch(curMode){
+case 0:drawPipeline();break;
+case 1:drawFrames();break;
+case 2:drawAttention();break;
+case 3:drawCompare();break;
+}
+
+updateParticles();
+drawParticles();
+drawHUD();
+
+// Ambient particles
+if(tick%8===0){
+addParticle(rand(0,W),rand(0,H),rand(-0.2,0.2),rand(-0.2,0.2),'#1a3a5c',1);
+}
+}
+
+render();
+setInterval(render,16);
+
+// Initial log
+log('🚀 Seedance 2.5 Studio initialized');
+log('📊 Loaded '+stages.length+' pipeline stages');
+log('🎬 Ready — use tabs to switch modes');
+log('📱 Touch swipe left/right to switch modes');
+log('🎲 Click "New Prompt" for random seed');
+
+}();
+</script>
+</body>
+</html>
